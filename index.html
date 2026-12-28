@@ -13,8 +13,9 @@
     // Pon el archivo de la canción junto a esta página, con este nombre.
     // Si no existe, suena una melodía suave en su lugar.
     archivoCancion: "cancion.mp3",
-    empezarEn: 0,               // segundo en que arranca (por ejemplo 45, para ir directo al coro)
-    nombreCancion: "",          // por ejemplo: "Título, de Artista"
+    empezarEn: 107.9,           // segundo en que arranca. Está calculado para que el silencio de la
+                                // canción caiga en la oscuridad y la fuerza vuelva con la colina
+    nombreCancion: "Yo contigo, tú conmigo, de Morat y Álvaro Soler",          // por ejemplo: "Título, de Artista"
 
     bienvenida: "Encontré esta radio. Creo que tiene algo para ti.",
 
@@ -31,16 +32,22 @@
     ],
 
     // Las emisoras escondidas. "frecuencia" va de 88 a 108.
+    // "musica" es un archivo junto a la página, y "desde" el segundo en que arranca.
+    // Si el archivo no existe, suena una musiquita original distinta en cada emisora.
     emisoras: [
       { frecuencia: 90.3, nombre: "El clima",
+        musica: "emisora-1.mp3", desde: 0, nombreMusica: "Good Life, de OneRepublic",
         texto: "Pronóstico para Abigail: cielo despejado y alta probabilidad de sonrisas por la tarde. No hace falta paraguas." },
       { frecuencia: 94.1, nombre: "Última hora",
+        musica: "emisora-2.mp3", desde: 0, nombreMusica: "Stay With Me, de Miki Matsubara",
         texto: "Expertos confirman lo que ya se sospechaba: el día mejora cuando Abigail aparece en él. Se desconocen las causas." },
       { frecuencia: 98.7, nombre: "El concurso",
+        musica: "emisora-3.mp3", desde: 0, nombreMusica: "",
         texto: "Pregunta del millón: ¿quién se merece hoy un detalle sin ningún motivo?",
         opciones: ["Abigail", "Quien está leyendo esto", "Quien mueve el dial"],
         respuesta: "¡Correcto! Todas eran la misma persona. Tu premio está en otra parte del dial." },
       { frecuencia: 106.2, nombre: "Línea abierta",
+        musica: "emisora-4.mp3", desde: 0, nombreMusica: "",
         texto: "Llamó un oyente. Dice que no es bueno para los discursos, así que mejor mandó una radio." }
     ],
 
@@ -114,6 +121,9 @@
       "Espero que estés teniendo un bonito día.",
       "Si volviste a este pequeño rincón, espero que encuentres algo que te haga sentir bien."
     ],
+
+    lofi: true,          // música suave en la carta y los sobres; con false sigue la canción
+    archivoLofi: "carta.mp3",    // si no existe, suena un lofi original
 
     botonRegresar: "Volver a mi rincón"      // lo ve al entrar otro día
   };
@@ -646,6 +656,7 @@
     susurrar(v, d <= 0.35);
     clearTimeout(espera);
     actual = null;
+    ultimaCercana = cerca;
     senal = limitar(1 - d / 1.5, 0, 0.9);
     ajustarSonido();
     if (d <= 0.35) espera = setTimeout(() => sintonizar(cerca), 320);
@@ -716,12 +727,13 @@
       mostrarProgreso();
     }
     const faltan = Math.max(RADIO.emisoras.length - encontradas.size, 0);
-    return [el("p", faltan === 0 ? "Apareció una señal nueva en el dial: sigue la luz rosada"
+    const suena = e.nombreMusica && conArchivo(e) ? [el("p", "♪ " + e.nombreMusica)] : [];
+    return [...suena, el("p", faltan === 0 ? "Apareció una señal nueva en el dial: sigue la luz rosada"
       : "Sigue moviendo el dial", "pista")];
   }
 
   // ========== SONIDO ==========
-  let audio, maestro, estatica, tono, osciladores = [];
+  let audio, maestro, canalMelodia, canalEmisora, canalLofi, bufferRuido, estatica, tono, osciladores = [];
   const cancion = new Audio();
   let hayCancion = false, cancionIniciada = false;
   cancion.preload = "auto";
@@ -736,10 +748,23 @@
     audio.resume();
     maestro = audio.createGain();
     maestro.connect(audio.destination);
+    canalMelodia = audio.createGain();           // melodía de reemplazo de la canción
+    canalEmisora = audio.createGain();           // musiquita de cada emisora
+    canalLofi = audio.createGain();              // lofi de la carta y los sobres
+    canalEmisora.gain.value = canalLofi.gain.value = 0;
+    const calido = audio.createBiquadFilter();
+    calido.type = "lowpass";
+    calido.frequency.value = 2400;
+    canalMelodia.connect(maestro);
+    canalEmisora.connect(maestro);
+    canalLofi.connect(calido).connect(maestro);
+    setInterval(tocarEmisora, 150);
+    prepararClips();
 
     const buf = audio.createBuffer(1, audio.sampleRate * 2, audio.sampleRate);
     const datos = buf.getChannelData(0);
     for (let i = 0; i < datos.length; i++) datos[i] = Math.random() * 2 - 1;
+    bufferRuido = buf;
     const ruido = audio.createBufferSource();
     ruido.buffer = buf;
     ruido.loop = true;
@@ -769,31 +794,34 @@
     if (!audio) return;
     const t = audio.currentTime;
     estatica.gain.setTargetAtTime(sonando ? 0 : (1 - senal) * 0.09, t, 0.08);
-    tono.gain.setTargetAtTime(sonando ? 0 : senal * senal * 0.022, t, 0.12);
+    actualizarEmisora();
+    const secreta = (actual || ultimaCercana) === RADIO.secreta;     // la secreta suena como un acorde
+    tono.gain.setTargetAtTime(sonando || !secreta ? 0 : senal * senal * 0.022, t, 0.12);
     // Cada emisora tiene su propio acorde
     const n = [...RADIO.emisoras, RADIO.secreta].indexOf(actual || ultimaCercana);
     const raiz = 196 * Math.pow(2, [0, 2, 5, 7, 9][Math.max(n, 0) % 5] / 12);
     osciladores.forEach((o, i) => o.frequency.setTargetAtTime(raiz * [1, 1.25, 1.5][i], t, 0.05));
   }
 
-  function nota(f, cuando, dura, vol) {
+  function nota(f, cuando, dura, vol, canal = canalMelodia, tipo = "sine") {
     const o = audio.createOscillator(), g = audio.createGain();
-    o.type = "sine";
+    o.type = tipo;
     o.frequency.value = f;
     g.gain.setValueAtTime(0, cuando);
     g.gain.linearRampToValueAtTime(vol, cuando + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, cuando + dura);
-    o.connect(g).connect(maestro);
+    o.connect(g).connect(canal);
     o.start(cuando);
     o.stop(cuando + dura);
   }
   // Melodía propia, por si no hay archivo de canción
+  const hz = n => 261.63 * Math.pow(2, n / 12);      // 0 = do central
   let reloj = 0, paso = 0, proxima = 0;
   function melodia() {
     const acordes = [[0, 4, 7, 11], [-3, 0, 4, 7], [-7, -3, 0, 4], [-5, -1, 2, 5]];
-    while (proxima < audio.currentTime + 0.5) {
+    if (proxima < audio.currentTime) proxima = audio.currentTime + 0.05;
+    while (proxima < audio.currentTime + 1.2) {
       const ac = acordes[Math.floor(paso / 8) % 4];
-      const hz = n => 261.63 * Math.pow(2, n / 12);
       nota(hz(ac[[0, 2, 1, 3, 2, 1, 3, 2][paso % 8]] + 12), proxima, 1.4, 0.07);
       if (paso % 8 === 0) nota(hz(ac[0] - 12), proxima, 2.8, 0.13);
       if (Math.random() < 0.22) nota(hz([12, 14, 16, 19, 21][Math.floor(Math.random() * 5)] + 12), proxima, 1.8, 0.035);
@@ -802,24 +830,215 @@
     }
   }
 
+  // ---------- Momento 1: música de las emisoras ----------
+  const clips = new Map();
+  const probador = new Audio();
+  probador.volume = 0.5;
+  const volumenFijo = probador.volume !== 0.5;        // iPhone: no deja cambiar el volumen por código
+  for (const e of RADIO.emisoras) {
+    if (!e.musica) continue;
+    const a = new Audio();
+    a.loop = true;
+    a.preload = "auto";
+    a.onerror = () => { a.falla = true; };
+    a.src = e.musica;
+    clips.set(e, a);
+  }
+  const audioCarta = new Audio();
+  audioCarta.loop = true;
+  audioCarta.preload = "auto";
+  audioCarta.onerror = () => { audioCarta.falla = true; };
+  if (REGALO.lofi && REGALO.archivoLofi) audioCarta.src = REGALO.archivoLofi;
+  else audioCarta.falla = true;
+  let rampaCarta = 0;
+  function volumenCarta(meta, segundos) {
+    clearInterval(rampaCarta);
+    let v = audioCarta.paused ? 0 : audioCarta.volume;
+    const salto = (meta - v) / (segundos * 20);
+    audioCarta.volume = v;
+    rampaCarta = setInterval(() => {
+      v = limitar(v + salto, 0, 1);
+      if (Math.abs(meta - v) <= Math.abs(salto)) {
+        v = meta;
+        clearInterval(rampaCarta);
+        if (meta === 0) audioCarta.pause();
+      }
+      audioCarta.volume = v;
+    }, 50);
+  }
+
+  // El celular exige que cada audio arranque con un toque: se despiertan en silencio al encender
+  function prepararClips() {
+    for (const [e, a] of clips) {
+      a.muted = true;
+      a.play().then(() => {
+        a.lista = true;
+        if (!a.activa) a.pause();
+        a.currentTime = e.desde || 0;
+        a.muted = silencio;
+      }).catch(() => { a.falla = true; });
+    }
+    if (audioCarta.falla) return;
+    audioCarta.muted = true;
+    audioCarta.play().then(() => {
+      if (musicaActual !== "lofi") audioCarta.pause();
+      audioCarta.currentTime = 0;
+      audioCarta.muted = silencio;
+    }).catch(() => {});
+  }
+  const conArchivo = e => clips.has(e) && !clips.get(e).falla;
+  function actualizarEmisora() {
+    const e = actual || ultimaCercana;
+    const suena = prendida && !sonando && senal > 0.3;
+    const nivel = suena ? senal * senal : 0;
+    for (const [x, a] of clips) {
+      a.activa = suena && x === e && (!volumenFijo || actual === x);
+      if (a.falla) continue;
+      if (a.activa) {
+        a.volume = nivel * 0.8;
+        if (a.paused) a.play().catch(() => {});
+      } else if (!a.paused && a.lista) a.pause();
+    }
+    canalEmisora.gain.setTargetAtTime(e === RADIO.secreta || conArchivo(e) ? 0 : nivel * 1.8, audio.currentTime, 0.1);
+  }
+
+  // Musiquitas originales: 0 bossa, 1 noche de ciudad, 2 videojuego, 3 vals de radio vieja
+  const ESTILOS = [
+    { dura: 0.2, toca(n, t, c) {
+      const ac = [[0, 4, 7, 11], [2, 5, 9, 12]][Math.floor(n / 16) % 2], k = n % 16;
+      if (k % 8 === 0) nota(hz(ac[0] - 24), t, 0.7, 0.16, c, "triangle");
+      if (k % 8 === 4) nota(hz(ac[2] - 24), t, 0.6, 0.12, c, "triangle");
+      if ([0, 3, 6, 10, 13].includes(k)) ac.forEach(x => nota(hz(x), t, 0.4, 0.035, c, "triangle"));
+      const m = [16, , , 14, , , 11, , , , 12, , 14, , , ,][k];
+      if (m !== undefined && n % 32 < 16) nota(hz(m), t, 0.7, 0.06, c);
+    } },
+    { dura: 0.14, toca(n, t, c) {
+      const ac = [[5, 9, 12, 16], [7, 11, 14, 17], [4, 7, 11, 14], [9, 12, 16, 19]][Math.floor(n / 16) % 4], k = n % 16;
+      if ([0, 3, 6, 8, 11, 14].includes(k)) nota(hz(ac[0] - 24 + (k % 3 ? 12 : 0)), t, 0.22, 0.13, c, "triangle");
+      if ([2, 7, 10].includes(k)) ac.forEach(x => nota(hz(x), t, 0.18, 0.028, c, "sawtooth"));
+      if (k % 8 === 4) golpe(t, 0.1, 1900, 0.07, c);
+      if (k % 2 === 0) golpe(t, 0.03, 8000, 0.03, c);
+    } },
+    { dura: 0.14, toca(n, t, c) {
+      const m = [0, 7, 12, 7, 4, 7, 16, , 5, 9, 17, 9, 7, 11, 19, ,][n % 16];
+      if (m !== undefined) nota(hz(m + 12), t, 0.12, 0.03, c, "square");
+      if (n % 4 === 0) nota(hz([0, 0, 5, 7][Math.floor(n / 4) % 4] - 12), t, 0.2, 0.05, c, "square");
+    } },
+    { dura: 0.38, toca(n, t, c) {
+      const ac = [[-3, 0, 4], [2, 5, 9], [-5, -1, 2], [0, 4, 7]][Math.floor(n / 3) % 4];
+      if (n % 3 === 0) nota(hz(ac[0] - 12), t, 1, 0.14, c, "triangle");
+      else ac.forEach(x => nota(hz(x), t, 0.35, 0.035, c, "triangle"));
+      const m = [12, , 11, 9, , , 11, , 14, 12, , ,][n % 12];
+      if (m !== undefined) nota(hz(m), t, 0.95, 0.075, c);
+    } }
+  ];
+  let pasoEmisora = 0, proximaEmisora = 0, emisoraTocando = null;
+  function tocarEmisora() {
+    const e = actual || ultimaCercana;
+    if (!prendida || sonando || senal <= 0.3 || !e || e === RADIO.secreta || conArchivo(e)) { emisoraTocando = null; return; }
+    if (e !== emisoraTocando) { emisoraTocando = e; pasoEmisora = 0; }
+    const estilo = ESTILOS[RADIO.emisoras.indexOf(e) % ESTILOS.length];
+    if (proximaEmisora < audio.currentTime) proximaEmisora = audio.currentTime + 0.05;
+    while (proximaEmisora < audio.currentTime + 0.35) {
+      estilo.toca(pasoEmisora++, proximaEmisora, canalEmisora);
+      proximaEmisora += estilo.dura;
+    }
+  }
+  // Golpe de ruido: platillo, caja o aguja de vinilo según el tono
+  function golpe(cuando, dura, tono, vol, canal) {
+    const b = audio.createBufferSource(), q = audio.createBiquadFilter(), g = audio.createGain();
+    b.buffer = bufferRuido;
+    q.type = "bandpass";
+    q.frequency.value = tono;
+    g.gain.setValueAtTime(vol, cuando);
+    g.gain.exponentialRampToValueAtTime(0.0001, cuando + dura);
+    b.connect(q).connect(g).connect(canal);
+    b.start(cuando, Math.random() * 1.5, dura);
+  }
+
+  // ---------- Momento 3: lofi de la carta y los sobres ----------
+  let relojLofi = 0, pasoLofi = 0, proximaLofi = 0, musicaActual = "cancion";
+  function lofi() {
+    const c = canalLofi, negra = 60 / 72;
+    const acordes = [[2, 5, 9, 12, 16], [-5, 5, 9, 11, 16], [0, 4, 7, 11, 14], [-3, 4, 7, 11, 12]];
+    if (proximaLofi < audio.currentTime) proximaLofi = audio.currentTime + 0.05;
+    while (proximaLofi < audio.currentTime + 1.2) {
+      const t = proximaLofi, k = pasoLofi % 8, ac = acordes[Math.floor(pasoLofi / 8) % 4];
+      if (k === 0 || k === 5) ac.slice(1).forEach((x, i) => {      // piano eléctrico, un poco arrastrado
+        nota(hz(x), t + i * 0.018, k ? 1.1 : 2.4, k ? 0.035 : 0.06, c);
+        nota(hz(x) * 1.004, t + i * 0.018, k ? 0.9 : 1.8, 0.018, c, "triangle");
+      });
+      if (k === 0 || k === 3) nota(hz(ac[0] - 24), t, 0.9, 0.2, c, "triangle");
+      if (k === 0 || k === 5) {                                     // bombo
+        const o = audio.createOscillator(), g = audio.createGain();
+        o.frequency.setValueAtTime(115, t);
+        o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+        g.gain.setValueAtTime(0.3, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+        o.connect(g).connect(c);
+        o.start(t); o.stop(t + 0.25);
+      }
+      if (k === 2 || k === 6) golpe(t + 0.012, 0.16, 1500, 0.16, c);
+      golpe(t, 0.04, 6500, k % 2 ? 0.05 : 0.09, c);
+      if (Math.random() < 0.3) nota(hz([12, 14, 16, 19, 21, 24][Math.floor(Math.random() * 6)]), t, 1.5, 0.05, c);
+      for (let i = 0; i < 2; i++) if (Math.random() < 0.7)          // chasquidos de vinilo
+        golpe(t + Math.random() * 0.4, 0.008, 3000, 0.08 + Math.random() * 0.1, c);
+      proximaLofi += negra * (k % 2 ? 0.44 : 0.56);                 // ritmo con balanceo
+      pasoLofi++;
+    }
+  }
+  // Pasa suavemente de la canción al lofi y de vuelta
+  function ponerMusica(cual) {
+    if (!audio || !REGALO.lofi || cual === musicaActual) return;
+    musicaActual = cual;
+    clearInterval(relojLofi);
+    canalLofi.gain.cancelScheduledValues(audio.currentTime);
+    canalLofi.gain.setTargetAtTime(cual === "lofi" ? 1.6 : 0, audio.currentTime, cual === "lofi" ? 1.2 : 0.7);
+    if (cual === "lofi") {
+      const original = () => {
+        if (musicaActual !== "lofi") return;
+        clearInterval(relojLofi);
+        lofi();
+        relojLofi = setInterval(lofi, 200);
+      };
+      if (audioCarta.falla) original();
+      else {
+        volumenCarta(1, 3);
+        audioCarta.play().catch(() => { audioCarta.falla = true; original(); });
+      }
+      llevarVolumenA(0, 2.5, () => { cancion.pause(); clearInterval(reloj); });
+    } else {
+      if (!audioCarta.falla) volumenCarta(0, 1.5);
+      reproducir();
+      llevarVolumenA(0.85, 3);
+    }
+  }
+
   $("#silencio").onclick = e => {
     silencio = !silencio;
     e.target.textContent = silencio ? "Activar sonido" : "Silenciar";
     ajustarVolumen();
     cancion.muted = silencio;
+    clips.forEach(a => { a.muted = silencio; });
+    audioCarta.muted = silencio;
   };
 
   function ajustarVolumen() {
-    if (maestro) maestro.gain.setTargetAtTime(prendida && !silencio ? volumen : 0, audio.currentTime, 0.04);
+    if (maestro) maestro.gain.setTargetAtTime(prendida && !silencio ? 1 : 0, audio.currentTime, 0.04);
+    if (canalMelodia) canalMelodia.gain.setTargetAtTime(volumen, audio.currentTime, 0.04);
   }
   // Sube o baja la música poco a poco (el iPhone no permite cambiar el volumen de un archivo)
   let volumen = 1, rampa = 0;
-  function llevarVolumenA(meta, segundos) {
+  function llevarVolumenA(meta, segundos, alTerminar) {
     clearInterval(rampa);
     const salto = (meta - volumen) / (segundos * 20);
     rampa = setInterval(() => {
       volumen = limitar(volumen + salto, 0, 1);
-      if (Math.abs(meta - volumen) <= Math.abs(salto)) { volumen = meta; clearInterval(rampa); }
+      if (Math.abs(meta - volumen) <= Math.abs(salto)) {
+        volumen = meta;
+        clearInterval(rampa);
+        if (alTerminar) alTerminar();
+      }
       cancion.volume = volumen;
       ajustarVolumen();
     }, 50);
@@ -866,6 +1085,7 @@
     else moverDial();
   }
   function apagar() {
+    actualizarEmisora();
     clearTimeout(espera);
     clearTimeout(turnoFrase);
     clearInterval(reloj);
@@ -885,7 +1105,7 @@
   }
   function reproducir() {
     const usarMelodia = () => {
-      if (!audio || !prendida) return;
+      if (!audio || !prendida || musicaActual === "lofi") return;
       clearInterval(reloj);
       proxima = audio.currentTime + 0.1;
       reloj = setInterval(melodia, 150);
@@ -976,7 +1196,7 @@
 
     document.body.classList.add("despues");     // la radio se desvanece
     escena.negro.meta = 1;
-    llevarVolumenA(0.45, 3);
+    llevarVolumenA(0.75, 3);
     await dormir(6500);                         // solo oscuridad, unas estrellas y la canción
 
     clic();
@@ -1029,6 +1249,7 @@
   }
   function abrirCarta(conSiguiente) {
     cartaConSiguiente = conSiguiente;
+    ponerMusica("lofi");
     $("#seguirCarta").hidden = !conSiguiente;
     carta.showModal();
     carta.scrollTop = 0;
@@ -1058,6 +1279,7 @@
 
   // ---------- 3. Constelación ----------
   async function mostrarConstelacion() {
+    ponerMusica("cancion");
     await mostrar("constelacion");
     const primeraVez = escena.trazo.v < 1;
     escena.camara.meta = 1;
@@ -1138,6 +1360,7 @@
     colina: '<path class="trazo" pathLength="1" d="M4 54q56-46 112 0"/><path class="fugaz" fill="#ffd27a" stroke="none" d="M84 4l2.5 6.500 6.500 2.500-6.500 2.500-2.500 6.500-2.500-6.500-6.500-2.500 6.500-2.500z"/>'
   };
   function mostrarCapsula() {
+    ponerMusica("lofi");
     guardarMemoria({ capsula: true, emisoras: [] });
     document.body.classList.add("con-estrella");
     escena.camara.meta = 1;
@@ -1167,6 +1390,7 @@
     mostrar("capsula", el("h1", REGALO.tituloCapsula), ...sobres, g);
   }
   function descansarEnColina() {
+    ponerMusica("cancion");
     escena.camara.meta = 0;
     escena.brillo.meta = 0;
     mostrar("colina", el("button", "Volver a los sobres", "suave", mostrarCapsula));
@@ -1177,9 +1401,9 @@
     enRegalo = estrenada = prendida = sonando = true;
     encenderSonido();
     ajustarSonido();
-    volumen = cancion.volume = 0.85;
     ajustarVolumen();
-    reproducir();
+    if (REGALO.lofi) { volumen = 0; ponerMusica("lofi"); }
+    else { volumen = cancion.volume = 0.85; reproducir(); }
     dial.disabled = true;
     $("#radio").inert = caja.inert = true;
     $("#silencio").hidden = false;
